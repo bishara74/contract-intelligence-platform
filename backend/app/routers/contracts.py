@@ -104,21 +104,34 @@ async def confirm_upload(
     contract.status = "processing"
     await db.commit()
 
+    # Hand off to Lambda or Celery when configured. If that hand-off fails
+    # (function deleted, expired AWS keys, Redis down), process in-process
+    # instead of leaving the contract stuck in "processing".
+    dispatched = False
     if settings.use_lambda:
-        from app.services.lambda_service import invoke_process_contract
-        object_key = storage.object_key_for_contract(str(contract_id))
-        file_url = storage.generate_download_url(object_key, expires_in=900)
-        invoke_process_contract(
-            contract_id=str(contract.id),
-            user_id=str(current_user.id),
-            file_url=file_url,
-            filename=contract.filename,
-            pinecone_namespace=contract.pinecone_namespace,
-        )
+        try:
+            from app.services.lambda_service import invoke_process_contract
+            object_key = storage.object_key_for_contract(str(contract_id))
+            file_url = storage.generate_download_url(object_key, expires_in=900)
+            invoke_process_contract(
+                contract_id=str(contract.id),
+                user_id=str(current_user.id),
+                file_url=file_url,
+                filename=contract.filename,
+                pinecone_namespace=contract.pinecone_namespace,
+            )
+            dispatched = True
+        except Exception:
+            logger.exception("Lambda dispatch failed for contract %s; processing in-process", contract_id)
     elif settings.use_celery:
-        from app.tasks.contract_tasks import process_contract_task
-        process_contract_task.delay(str(contract_id))
-    else:
+        try:
+            from app.tasks.contract_tasks import process_contract_task
+            process_contract_task.delay(str(contract_id))
+            dispatched = True
+        except Exception:
+            logger.exception("Celery dispatch failed for contract %s; processing in-process", contract_id)
+
+    if not dispatched:
         from app.tasks.contract_tasks import process_contract_sync
         background_tasks.add_task(process_contract_sync, str(contract_id))
 

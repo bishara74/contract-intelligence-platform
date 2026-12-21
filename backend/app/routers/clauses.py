@@ -36,10 +36,16 @@ async def trigger_extract_clauses(
     """Trigger clause extraction as a background task."""
     await _get_ready_contract(contract_id, current_user, db)
 
+    dispatched = False
     if settings.use_celery:
-        from app.tasks.contract_tasks import extract_clauses_task
-        extract_clauses_task.delay(str(contract_id))
-    else:
+        try:
+            from app.tasks.contract_tasks import extract_clauses_task
+            extract_clauses_task.delay(str(contract_id))
+            dispatched = True
+        except Exception:
+            logger.exception("Celery dispatch failed for contract %s; running in-process", contract_id)
+
+    if not dispatched:
         from app.tasks.contract_tasks import extract_clauses_sync
         background_tasks.add_task(extract_clauses_sync, str(contract_id))
 
