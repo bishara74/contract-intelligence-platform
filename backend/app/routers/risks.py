@@ -51,10 +51,16 @@ async def trigger_analyze_risks(
             detail="No clauses found. Run extract-clauses before analyze-risks.",
         )
 
+    dispatched = False
     if settings.use_celery:
-        from app.tasks.contract_tasks import analyze_risks_task
-        analyze_risks_task.delay(str(contract_id))
-    else:
+        try:
+            from app.tasks.contract_tasks import analyze_risks_task
+            analyze_risks_task.delay(str(contract_id))
+            dispatched = True
+        except Exception:
+            logger.exception("Celery dispatch failed for contract %s; running in-process", contract_id)
+
+    if not dispatched:
         from app.tasks.contract_tasks import analyze_risks_sync
         background_tasks.add_task(analyze_risks_sync, str(contract_id))
 
